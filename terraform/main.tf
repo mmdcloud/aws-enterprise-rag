@@ -767,26 +767,6 @@ resource "aws_sfn_state_machine" "ingestion" {
   }
 }
 
-# --- EventBridge Rule: Trigger Step Functions on S3 Document Upload ---
-resource "aws_cloudwatch_event_rule" "s3_upload" {
-  name        = "${var.project_name}-${var.environment}-s3-document-upload"
-  description = "Trigger Step Functions ingestion pipeline when documents are uploaded to S3"
-
-  event_pattern = jsonencode({
-    source      = ["aws.s3"]
-    detail-type = ["Object Created"]
-    detail = {
-      bucket = {
-        name = [module.documents_bucket.bucket]
-      }
-    }
-  })
-
-  tags = {
-    Name = "${var.project_name}-${var.environment}-s3-upload-rule"
-  }
-}
-
 # EventBridge IAM Role & Policy to execute Step Functions (via modules/iam)
 module "eventbridge_sfn_iam" {
   source = "./modules/iam"
@@ -822,11 +802,30 @@ module "eventbridge_sfn_iam" {
   }
 }
 
-resource "aws_cloudwatch_event_target" "step_functions" {
-  rule      = aws_cloudwatch_event_rule.s3_upload.name
-  target_id = "StepFunctionsDocumentIngestion"
-  arn       = aws_sfn_state_machine.ingestion.arn
-  role_arn  = module.eventbridge_sfn_iam.arn
+# --- EventBridge Rule & Target: Trigger Step Functions on S3 Document Upload (via modules/eventbridge) ---
+module "s3_upload_eventbridge" {
+  source = "./modules/eventbridge"
+
+  rule_name        = "${var.project_name}-${var.environment}-s3-document-upload"
+  rule_description = "Trigger Step Functions ingestion pipeline when documents are uploaded to S3"
+
+  event_pattern = jsonencode({
+    source      = ["aws.s3"]
+    detail-type = ["Object Created"]
+    detail = {
+      bucket = {
+        name = [module.documents_bucket.bucket]
+      }
+    }
+  })
+
+  target_id  = "StepFunctionsDocumentIngestion"
+  target_arn = aws_sfn_state_machine.ingestion.arn
+  role_arn   = module.eventbridge_sfn_iam.arn
+
+  tags = {
+    Name = "${var.project_name}-${var.environment}-s3-upload-rule"
+  }
 }
 
 
