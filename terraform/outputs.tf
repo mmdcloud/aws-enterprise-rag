@@ -10,7 +10,7 @@ output "document_upload_s3_bucket" {
 
 output "step_function_arn" {
   description = "Step Functions State Machine ARN orchestrating the ingestion pipeline"
-  value       = aws_sfn_state_machine.ingestion.arn
+  value       = module.ingestion_sfn.arn
 }
 
 output "ingestion_dlq_url" {

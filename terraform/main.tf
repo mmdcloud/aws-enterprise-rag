@@ -1,10 +1,6 @@
-# ==============================================================================
-# AWS Enterprise RAG: Production Infrastructure Architecture
-# ==============================================================================
 data "aws_region" "current" {}
 data "aws_caller_identity" "current" {}
 
-# VPC Network Subsystem (Multi-AZ, Isolated Database Tier, VPC Flow Logs)
 module "vpc" {
   source                  = "./modules/vpc"
   vpc_name                = "vpc"
@@ -17,9 +13,9 @@ module "vpc" {
   enable_dns_support      = true
   create_igw              = true
   map_public_ip_on_launch = true
-  enable_nat_gateway      = true
+  enable_nat_gateway      = false
   single_nat_gateway      = false
-  one_nat_gateway_per_az  = true
+  one_nat_gateway_per_az  = false
   tags = {
     Name      = "vpc"
     ManagedBy = "terraform"
@@ -746,8 +742,10 @@ module "sfn_logs" {
   }
 }
 
-# --- Step Functions State Machine ---
-resource "aws_sfn_state_machine" "ingestion" {
+# --- Step Functions State Machine (via modules/step-function) ---
+module "ingestion_sfn" {
+  source = "./modules/step-function"
+
   name     = "${var.project_name}-${var.environment}-document-ingestion"
   role_arn = module.step_functions_iam.arn
 
@@ -756,11 +754,10 @@ resource "aws_sfn_state_machine" "ingestion" {
     IngestionDLQUrl    = "https://sqs.${data.aws_region.current.name}.amazonaws.com/${data.aws_caller_identity.current.account_id}/${module.ingestion_dlq.name}"
   })
 
-  logging_configuration {
-    log_destination        = "${module.sfn_logs.arn}:*"
-    include_execution_data = true
-    level                  = "ALL"
-  }
+  log_group_arn          = module.sfn_logs.arn
+  include_execution_data = true
+  log_level              = "ALL"
+  tracing_enabled        = true
 
   tags = {
     Name = "${var.project_name}-${var.environment}-document-ingestion"
@@ -793,7 +790,7 @@ module "eventbridge_sfn_iam" {
     Statement = [{
       Action   = "states:StartExecution"
       Effect   = "Allow"
-      Resource = aws_sfn_state_machine.ingestion.arn
+      Resource = module.ingestion_sfn.arn
     }]
   })
 
@@ -820,7 +817,7 @@ module "s3_upload_eventbridge" {
   })
 
   target_id  = "StepFunctionsDocumentIngestion"
-  target_arn = aws_sfn_state_machine.ingestion.arn
+  target_arn = module.ingestion_sfn.arn
   role_arn   = module.eventbridge_sfn_iam.arn
 
   tags = {
