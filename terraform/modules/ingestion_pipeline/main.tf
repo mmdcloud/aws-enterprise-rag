@@ -300,7 +300,7 @@ resource "aws_sfn_state_machine" "ingestion" {
   name     = "${var.project_name}-${var.environment}-document-ingestion"
   role_arn = aws_iam_role.step_functions.arn
 
-  definition = templatefile("${path.module}/statemachine/document_ingestion.asl.json", {
+  definition = templatefile("${path.module}/../../scripts/document_ingestion.asl.json", {
     IngestionLambdaArn = aws_lambda_function.ingestion.arn
     IngestionDLQUrl    = aws_sqs_queue.ingestion_dlq.url
   })

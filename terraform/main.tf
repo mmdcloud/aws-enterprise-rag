@@ -1,6 +1,9 @@
 data "aws_region" "current" {}
 data "aws_caller_identity" "current" {}
 
+# -----------------------------------------------------------------------------------------
+# VPC Configuration
+# -----------------------------------------------------------------------------------------
 module "vpc" {
   source                  = "./modules/vpc"
   vpc_name                = "vpc"
@@ -292,16 +295,6 @@ resource "aws_vpc_endpoint" "s3" {
   }
 }
 
-# module "vpc_endpoints" {
-#   source                          = "./modules/vpc_endpoints"
-#   project_name                    = var.project_name
-#   environment                     = var.environment
-#   vpc_id                          = module.vpc.vpc_id
-#   private_subnet_ids              = module.vpc.private_subnet_ids
-#   private_route_table_id          = module.vpc.private_route_table_id
-#   vpc_endpoints_security_group_id = module.security.vpc_endpoints_security_group_id
-# }
-
 # 4. Storage & Retrieval Subsystem: Aurora PostgreSQL pgvector
 module "aurora_pgvector" {
   source                   = "./modules/aurora_pgvector"
@@ -514,7 +507,7 @@ module "ingestion_dlq" {
 data "archive_file" "ingestion_pkg" {
   type        = "zip"
   source_dir  = "${path.root}/../src"
-  output_path = "${path.module}/ingestion_lambda.zip"
+  output_path = "${path.module}/files/ingestion_lambda.zip"
 }
 
 # --- Ingestion Lambda IAM Role & Policy (via modules/iam) ---
@@ -749,7 +742,7 @@ module "ingestion_sfn" {
   name     = "${var.project_name}-${var.environment}-document-ingestion"
   role_arn = module.step_functions_iam.arn
 
-  definition = templatefile("${path.module}/modules/ingestion_pipeline/statemachine/document_ingestion.asl.json", {
+  definition = templatefile("${path.module}/scripts/document_ingestion.asl.json", {
     IngestionLambdaArn = module.ingestion_lambda.arn
     IngestionDLQUrl    = "https://sqs.${data.aws_region.current.name}.amazonaws.com/${data.aws_caller_identity.current.account_id}/${module.ingestion_dlq.name}"
   })
@@ -825,30 +818,11 @@ module "s3_upload_eventbridge" {
   }
 }
 
-
-# module "ingestion_pipeline" {
-#   source                     = "./modules/ingestion_pipeline"
-#   project_name               = var.project_name
-#   environment                = var.environment
-#   vpc_id                     = module.vpc.vpc_id
-#   private_subnet_ids         = module.vpc.private_subnet_ids
-#   lambda_security_group_id   = module.security.lambda_security_group_id
-#   storage_kms_key_arn        = module.security.storage_kms_key_arn
-#   compute_kms_key_arn        = module.security.compute_kms_key_arn
-#   aurora_secret_arn          = module.aurora_pgvector.secret_arn
-#   aurora_cluster_endpoint    = module.aurora_pgvector.cluster_endpoint
-#   database_name              = module.aurora_pgvector.database_name
-#   bedrock_embedding_model_id = var.bedrock_embedding_model_id
-#   chunk_size                 = var.chunk_size
-#   chunk_overlap              = var.chunk_overlap
-#   embedding_dimension        = var.embedding_dimension
-# }
-
 # 8. Query Serving Plane: API Gateway, Query Lambda, Bedrock Claude 3.5 Sonnet
 data "archive_file" "query_pkg" {
   type        = "zip"
   source_dir  = "${path.root}/../src"
-  output_path = "${path.module}/query_lambda.zip"
+  output_path = "${path.module}/files/query_lambda.zip"
 }
 
 module "lambda_artifacts_bucket" {
