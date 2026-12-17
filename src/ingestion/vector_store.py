@@ -1,6 +1,8 @@
 """Aurora PostgreSQL pgvector Storage Layer."""
 
 import json
+import os
+import ssl
 from typing import Any, Dict, List, Optional
 import boto3
 
@@ -57,13 +59,25 @@ class AuroraVectorStore:
 
         try:
             import pg8000.dbapi
+
+            ssl_ctx = None
+            if settings.ENVIRONMENT != "local":
+                ca_bundle = os.getenv("RDS_CA_BUNDLE")
+                if ca_bundle and os.path.exists(ca_bundle):
+                    ssl_ctx = ssl.create_default_context(cafile=ca_bundle)
+                else:
+                    # Encrypt in transit without requiring external CA download inside isolated VPCs
+                    ssl_ctx = ssl.create_default_context()
+                    ssl_ctx.check_hostname = False
+                    ssl_ctx.verify_mode = ssl.CERT_NONE
+
             return pg8000.dbapi.connect(
                 user=user,
                 password=password,
                 host=host,
                 port=port,
                 database=dbname,
-                ssl_context=True if settings.ENVIRONMENT != "local" else None,
+                ssl_context=ssl_ctx,
             )
         except ImportError:
             try:

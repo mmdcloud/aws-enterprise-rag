@@ -3,7 +3,10 @@
 import re
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
-import tiktoken
+try:
+    import tiktoken
+except ImportError:  # pragma: no cover - optional tokenizer; falls back to char approximation
+    tiktoken = None
 
 from src.shared.config import settings
 from src.shared.logger import get_logger
@@ -22,9 +25,12 @@ class SemanticChunker:
     ):
         self.chunk_size = chunk_size or settings.CHUNK_SIZE
         self.chunk_overlap = chunk_overlap or settings.CHUNK_OVERLAP
-        try:
-            self._tokenizer = tiktoken.get_encoding("cl100k_base")
-        except Exception:
+        if tiktoken is not None:
+            try:
+                self._tokenizer = tiktoken.get_encoding("cl100k_base")
+            except Exception:
+                self._tokenizer = None
+        else:
             self._tokenizer = None
 
     def count_tokens(self, text: str) -> int:

@@ -598,6 +598,45 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "lambda_artifacts"
   }
 }
 
+# --- Automated Python 3.12 Dependencies Layer for Lambdas ---
+resource "terraform_data" "build_lambda_layer" {
+  triggers_replace = [
+    filesha256("${path.module}/../requirements-lambda.txt"),
+    filesha256("${path.module}/scripts/build_lambda_layer.sh"),
+  ]
+
+  provisioner "local-exec" {
+    command = "bash ${path.module}/scripts/build_lambda_layer.sh"
+  }
+}
+
+resource "aws_s3_object" "lambda_dependencies_layer" {
+  bucket      = module.lambda_artifacts_bucket.bucket
+  key         = "lambda/dependencies_layer.zip"
+  source      = "${path.module}/files/dependencies_layer.zip"
+  source_hash = sha256("${filesha256("${path.module}/../requirements-lambda.txt")}-${filesha256("${path.module}/scripts/build_lambda_layer.sh")}")
+
+  depends_on = [
+    terraform_data.build_lambda_layer,
+    module.lambda_artifacts_bucket,
+    aws_s3_bucket_server_side_encryption_configuration.lambda_artifacts,
+  ]
+}
+
+resource "aws_lambda_layer_version" "dependencies" {
+  layer_name               = "${var.project_name}-${var.environment}-dependencies"
+  description              = "Python 3.12 runtime dependencies for Enterprise RAG Lambdas"
+  s3_bucket                = aws_s3_object.lambda_dependencies_layer.bucket
+  s3_key                   = aws_s3_object.lambda_dependencies_layer.key
+  s3_object_version        = aws_s3_object.lambda_dependencies_layer.version_id
+  compatible_runtimes      = ["python3.12"]
+  compatible_architectures = ["x86_64"]
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
 # --- Ingestion Lambda IAM Role & Policy (via modules/iam) ---
 module "ingestion_lambda_iam" {
   source = "./modules/iam"
@@ -749,7 +788,7 @@ module "ingestion_lambda" {
   memory_size             = 1024
   kms_key_arn             = module.compute_logs_kms.arn
   code_signing_config_arn = null
-  layers                  = var.lambda_layer_arns
+  layers                  = concat([aws_lambda_layer_version.dependencies.arn], var.lambda_layer_arns)
   permissions             = []
 
   vpc_config = {
@@ -1037,7 +1076,7 @@ module "db_init_lambda" {
   memory_size             = 256
   kms_key_arn             = module.compute_logs_kms.arn
   code_signing_config_arn = null
-  layers                  = var.lambda_layer_arns
+  layers                  = concat([aws_lambda_layer_version.dependencies.arn], var.lambda_layer_arns)
   permissions             = []
 
   vpc_config = {
@@ -1196,7 +1235,7 @@ module "query_lambda" {
   memory_size             = 1024
   kms_key_arn             = module.compute_logs_kms.arn
   code_signing_config_arn = null
-  layers                  = var.lambda_layer_arns
+  layers                  = concat([aws_lambda_layer_version.dependencies.arn], var.lambda_layer_arns)
   permissions = [
     {
       statement_id = "AllowExecutionFromAPIGateway"

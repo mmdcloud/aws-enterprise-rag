@@ -1,0 +1,9 @@
+# Lean runtime dependencies for AWS Lambda Python 3.12 layer
+# (boto3/botocore are already provided by the AWS Lambda Python 3.12 runtime)
+pydantic>=2.5.0
+pydantic-settings>=2.1.0
+pg8000>=1.30.0
+redis>=5.0.0
+numpy>=1.26.0
+pypdf>=3.17.0
+tenacity>=8.2.3
