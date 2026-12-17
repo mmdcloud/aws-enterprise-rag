@@ -6,6 +6,7 @@ resource "aws_sqs_queue" "queue" {
   message_retention_seconds  = var.message_retention_seconds
   visibility_timeout_seconds = var.visibility_timeout_seconds
   receive_wait_time_seconds  = var.receive_wait_time_seconds
+  kms_master_key_id          = var.kms_master_key_id
   policy                     = var.policy
   redrive_policy = var.dead_letter_target_arn != null ? jsonencode({
     deadLetterTargetArn = var.dead_letter_target_arn

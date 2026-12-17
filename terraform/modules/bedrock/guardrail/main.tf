@@ -3,6 +3,7 @@ resource "aws_bedrock_guardrail" "this" {
   description               = var.description
   blocked_input_messaging   = var.blocked_input_messaging
   blocked_outputs_messaging = var.blocked_outputs_messaging
+  kms_key_arn               = var.kms_key_arn
 
   # Content Policy Configuration
   dynamic "content_policy_config" {

@@ -1,11 +1,16 @@
 # Lambda Function
 resource "aws_lambda_function" "function" {
-  function_name = var.function_name
-  role          = var.role_arn
-  handler       = var.handler
-  runtime       = var.runtime
-  s3_bucket     = var.s3_bucket
-  s3_key        = var.s3_key
+  function_name     = var.function_name
+  role              = var.role_arn
+  handler           = var.handler
+  runtime           = var.runtime
+  s3_bucket         = var.s3_bucket
+  s3_key            = var.s3_key
+  s3_object_version = var.s3_object_version
+  source_code_hash  = var.source_code_hash
+  timeout           = var.timeout
+  memory_size       = var.memory_size
+  kms_key_arn       = var.kms_key_arn
   dynamic "dead_letter_config" {
     for_each = var.dead_letter_config == null ? [] : [var.dead_letter_config]
     content {

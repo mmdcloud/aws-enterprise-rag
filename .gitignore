@@ -1,2 +1,7 @@
 terraform/.terraform*
 terraform/terraform.*
+terraform/files/*.zip
+terraform/build/
+__pycache__/
+*.pyc
+.pytest_cache/

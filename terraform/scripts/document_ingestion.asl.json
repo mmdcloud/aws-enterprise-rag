@@ -1,5 +1,5 @@
 {
-  "Comment": "Production Enterprise RAG Ingestion Pipeline: Extract, PII Redact, Chunk, Titan Embeddings v2, and Aurora pgvector Upsert",
+  "Comment": "Production Enterprise RAG Ingestion Pipeline: Extract, PII Redact, Chunk, Titan Embeddings v2, and Aurora pgvector Upsert (S3 Claim-Check enabled)",
   "StartAt": "ExtractDocument",
   "States": {
     "ExtractDocument": {
@@ -9,13 +9,15 @@
         "FunctionName": "${IngestionLambdaArn}",
         "Payload": {
           "action": "extract",
+          "artifact_bucket": "${ArtifactBucket}",
+          "execution_id.$": "$$.Execution.Name",
           "bucket.$": "$.detail.bucket.name",
           "key.$": "$.detail.object.key"
         }
       },
       "ResultSelector": {
         "document_id.$": "$.Payload.document_id",
-        "raw_text.$": "$.Payload.raw_text",
+        "artifact_key.$": "$.Payload.artifact_key",
         "metadata.$": "$.Payload.metadata",
         "source_s3_uri.$": "$.Payload.source_s3_uri"
       },
@@ -44,13 +46,15 @@
         "FunctionName": "${IngestionLambdaArn}",
         "Payload": {
           "action": "redact_pii",
+          "artifact_bucket": "${ArtifactBucket}",
+          "execution_id.$": "$$.Execution.Name",
           "document_id.$": "$.extraction_result.document_id",
-          "text.$": "$.extraction_result.raw_text",
+          "artifact_key.$": "$.extraction_result.artifact_key",
           "metadata.$": "$.extraction_result.metadata"
         }
       },
       "ResultSelector": {
-        "redacted_text.$": "$.Payload.redacted_text",
+        "artifact_key.$": "$.Payload.artifact_key",
         "pii_entities_detected.$": "$.Payload.pii_entities_detected"
       },
       "ResultPath": "$.pii_result",
@@ -78,13 +82,15 @@
         "FunctionName": "${IngestionLambdaArn}",
         "Payload": {
           "action": "chunk",
+          "artifact_bucket": "${ArtifactBucket}",
+          "execution_id.$": "$$.Execution.Name",
           "document_id.$": "$.extraction_result.document_id",
-          "text.$": "$.pii_result.redacted_text",
+          "artifact_key.$": "$.pii_result.artifact_key",
           "metadata.$": "$.extraction_result.metadata"
         }
       },
       "ResultSelector": {
-        "chunks.$": "$.Payload.chunks",
+        "artifact_key.$": "$.Payload.artifact_key",
         "total_chunks.$": "$.Payload.total_chunks"
       },
       "ResultPath": "$.chunk_result",
@@ -112,12 +118,14 @@
         "FunctionName": "${IngestionLambdaArn}",
         "Payload": {
           "action": "generate_embeddings",
+          "artifact_bucket": "${ArtifactBucket}",
+          "execution_id.$": "$$.Execution.Name",
           "document_id.$": "$.extraction_result.document_id",
-          "chunks.$": "$.chunk_result.chunks"
+          "artifact_key.$": "$.chunk_result.artifact_key"
         }
       },
       "ResultSelector": {
-        "embedded_chunks.$": "$.Payload.embedded_chunks",
+        "artifact_key.$": "$.Payload.artifact_key",
         "model_id.$": "$.Payload.model_id"
       },
       "ResultPath": "$.embedding_result",
@@ -150,9 +158,11 @@
         "FunctionName": "${IngestionLambdaArn}",
         "Payload": {
           "action": "store_vectors",
+          "artifact_bucket": "${ArtifactBucket}",
+          "execution_id.$": "$$.Execution.Name",
           "document_id.$": "$.extraction_result.document_id",
           "source_s3_uri.$": "$.extraction_result.source_s3_uri",
-          "embedded_chunks.$": "$.embedding_result.embedded_chunks",
+          "artifact_key.$": "$.embedding_result.artifact_key",
           "metadata.$": "$.extraction_result.metadata"
         }
       },

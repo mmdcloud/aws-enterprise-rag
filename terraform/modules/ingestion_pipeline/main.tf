@@ -303,6 +303,7 @@ resource "aws_sfn_state_machine" "ingestion" {
   definition = templatefile("${path.module}/../../scripts/document_ingestion.asl.json", {
     IngestionLambdaArn = aws_lambda_function.ingestion.arn
     IngestionDLQUrl    = aws_sqs_queue.ingestion_dlq.url
+    ArtifactBucket     = ""
   })
 
   logging_configuration {

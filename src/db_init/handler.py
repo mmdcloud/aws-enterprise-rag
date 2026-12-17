@@ -1,7 +1,16 @@
 """Database Schema Initializer Lambda Handler."""
 
-import os
+import sys
+import types
 from pathlib import Path
+
+# Support `from src.*` imports when packaged from `src/` into Lambda `/var/task` root.
+_TASK_ROOT = Path(__file__).resolve().parent.parent
+if "src" not in sys.modules and not (_TASK_ROOT / "src").exists():
+    _src_pkg = types.ModuleType("src")
+    _src_pkg.__path__ = [str(_TASK_ROOT)]
+    sys.modules["src"] = _src_pkg
+
 from typing import Any, Dict
 from src.ingestion.vector_store import vector_store
 from src.shared.logger import get_logger

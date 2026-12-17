@@ -5,24 +5,29 @@ data "aws_caller_identity" "current" {}
 # VPC Configuration
 # -----------------------------------------------------------------------------------------
 module "vpc" {
-  source                  = "./modules/vpc"
-  vpc_name                = "vpc"
-  vpc_cidr                = var.vpc_cidr
-  azs                     = var.azs
-  public_subnets          = var.public_subnets
-  private_subnets         = var.private_subnets
-  database_subnets        = var.database_subnets
-  enable_dns_hostnames    = true
-  enable_dns_support      = true
-  create_igw              = true
-  map_public_ip_on_launch = true
-  enable_nat_gateway      = false
-  single_nat_gateway      = false
-  one_nat_gateway_per_az  = false
+  source                                          = "./modules/vpc"
+  vpc_name                                        = "${var.project_name}-${var.environment}-vpc"
+  vpc_cidr                                        = var.vpc_cidr
+  azs                                             = var.azs
+  public_subnets                                  = var.enable_nat_gateway ? var.public_subnets : []
+  private_subnets                                 = var.private_subnets
+  database_subnets                                = var.database_subnets
+  enable_dns_hostnames                            = true
+  enable_dns_support                              = true
+  create_igw                                      = var.enable_nat_gateway
+  map_public_ip_on_launch                         = false
+  enable_nat_gateway                              = var.enable_nat_gateway
+  single_nat_gateway                              = false
+  one_nat_gateway_per_az                          = false
+  enable_flow_log                                 = true
+  create_flow_log_cloudwatch_log_group            = true
+  create_flow_log_cloudwatch_iam_role             = true
+  flow_log_cloudwatch_log_group_kms_key_id        = module.compute_logs_kms.arn
+  flow_log_cloudwatch_log_group_retention_in_days = 90
+
   tags = {
-    Name      = "vpc"
-    ManagedBy = "terraform"
-    Project   = "text-to-sql"
+    Name    = "${var.project_name}-${var.environment}-vpc"
+    Project = "Enterprise-RAG"
   }
 }
 
@@ -278,6 +283,24 @@ resource "aws_vpc_endpoint" "interface" {
   security_group_ids  = [module.vpc_endpoints_sg.id]
   private_dns_enabled = true
 
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "RestrictToAccount"
+        Effect    = "Allow"
+        Principal = "*"
+        Action    = "*"
+        Resource  = "*"
+        Condition = {
+          StringEquals = {
+            "aws:PrincipalAccount" = data.aws_caller_identity.current.account_id
+          }
+        }
+      }
+    ]
+  })
+
   tags = {
     Name = "${var.project_name}-${var.environment}-vpce-${each.key}"
   }
@@ -307,6 +330,8 @@ module "aurora_pgvector" {
   database_name            = var.database_name
   min_capacity             = var.aurora_min_capacity
   max_capacity             = var.aurora_max_capacity
+  deletion_protection      = coalesce(var.aurora_deletion_protection, var.environment == "prod")
+  skip_final_snapshot      = coalesce(var.aurora_skip_final_snapshot, var.environment != "prod")
 }
 
 # 5. Semantic Caching Subsystem: Amazon ElastiCache Serverless (Redis)
@@ -328,6 +353,7 @@ module "bedrock_guardrails" {
   description               = "Production Bedrock Guardrail with prompt injection defense, PII masking, and topic filtering"
   blocked_input_messaging   = "I am unable to process this request because it violated the enterprise safety and security policy."
   blocked_outputs_messaging = "The generated response was withheld in accordance with enterprise data protection and compliance guidelines."
+  kms_key_arn               = module.compute_logs_kms.arn
 
   # 1. Content Policy Config: Defense against prompt injection, jailbreaks, and harmful content
   content_filters = [
@@ -496,6 +522,7 @@ module "ingestion_dlq" {
   message_retention_seconds  = 1209600 # 14 days
   visibility_timeout_seconds = 30
   receive_wait_time_seconds  = 0
+  kms_master_key_id          = module.compute_logs_kms.arn
   policy                     = null
 
   tags = {
@@ -503,11 +530,72 @@ module "ingestion_dlq" {
   }
 }
 
-# --- Ingestion Lambda Deployment Package ---
-data "archive_file" "ingestion_pkg" {
+# --- Shared Lambda Deployment Package ---
+data "archive_file" "lambda_pkg" {
   type        = "zip"
   source_dir  = "${path.root}/../src"
-  output_path = "${path.module}/files/ingestion_lambda.zip"
+  output_path = "${path.module}/files/lambda_pkg.zip"
+}
+
+locals {
+  lambda_artifacts_bucket_name = "${var.project_name}-${var.environment}-lambda-artifacts-${data.aws_caller_identity.current.account_id}"
+  lambda_artifacts_bucket_arn  = "arn:aws:s3:::${local.lambda_artifacts_bucket_name}"
+}
+
+module "lambda_artifacts_bucket" {
+  source = "./modules/s3"
+
+  bucket_name             = local.lambda_artifacts_bucket_name
+  force_destroy           = true
+  versioning_enabled      = "Enabled"
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+
+  bucket_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "EnforceTLSRequestsOnly"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:*"
+        Resource = [
+          local.lambda_artifacts_bucket_arn,
+          "${local.lambda_artifacts_bucket_arn}/*"
+        ]
+        Condition = {
+          Bool = {
+            "aws:SecureTransport" = "false"
+          }
+        }
+      }
+    ]
+  })
+
+  objects = [
+    {
+      source = data.archive_file.lambda_pkg.output_path
+      key    = "lambda/lambda_pkg.zip"
+    }
+  ]
+
+  tags = {
+    Name = "${var.project_name}-${var.environment}-lambda-artifacts"
+  }
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "lambda_artifacts" {
+  bucket = module.lambda_artifacts_bucket.bucket
+
+  rule {
+    apply_server_side_encryption_by_default {
+      kms_master_key_id = module.storage_kms.arn
+      sse_algorithm     = "aws:kms"
+    }
+    bucket_key_enabled = true
+  }
 }
 
 # --- Ingestion Lambda IAM Role & Policy (via modules/iam) ---
@@ -563,6 +651,18 @@ module "ingestion_lambda_iam" {
         ]
       },
       {
+        Sid    = "S3ClaimCheckIntermediateArtifacts"
+        Effect = "Allow"
+        Action = [
+          "s3:GetObject",
+          "s3:PutObject",
+          "s3:DeleteObject"
+        ]
+        Resource = [
+          "${module.lambda_artifacts_bucket.arn}/tmp/*"
+        ]
+      },
+      {
         Sid    = "ComprehendPiiDetection"
         Effect = "Allow"
         Action = [
@@ -594,6 +694,7 @@ module "ingestion_lambda_iam" {
         Sid    = "KMSDecryptAccess"
         Effect = "Allow"
         Action = [
+          "kms:Encrypt",
           "kms:Decrypt",
           "kms:DescribeKey",
           "kms:GenerateDataKey*"
@@ -619,6 +720,19 @@ module "ingestion_lambda_iam" {
   }
 }
 
+module "ingestion_lambda_logs" {
+  source = "./modules/cloudwatch/cloudwatch-log-group"
+
+  log_group_name    = "/aws/lambda/${var.project_name}-${var.environment}-ingestion-worker"
+  retention_in_days = 90
+  kms_key_id        = module.compute_logs_kms.arn
+  skip_destroy      = false
+
+  tags = {
+    Name = "${var.project_name}-${var.environment}-ingestion-lambda-logs"
+  }
+}
+
 # --- Ingestion Lambda Function (via modules/lambda) ---
 module "ingestion_lambda" {
   source = "./modules/lambda"
@@ -627,10 +741,15 @@ module "ingestion_lambda" {
   role_arn                = module.ingestion_lambda_iam.arn
   handler                 = "ingestion.handler.lambda_handler"
   runtime                 = "python3.12"
-  s3_bucket               = module.lambda_artifacts_bucket.objects[1].bucket
-  s3_key                  = module.lambda_artifacts_bucket.objects[1].key
+  s3_bucket               = module.lambda_artifacts_bucket.objects[0].bucket
+  s3_key                  = module.lambda_artifacts_bucket.objects[0].key
+  s3_object_version       = module.lambda_artifacts_bucket.objects[0].version_id
+  source_code_hash        = data.archive_file.lambda_pkg.output_base64sha256
+  timeout                 = 300
+  memory_size             = 1024
+  kms_key_arn             = module.compute_logs_kms.arn
   code_signing_config_arn = null
-  layers                  = []
+  layers                  = var.lambda_layer_arns
   permissions             = []
 
   vpc_config = {
@@ -652,6 +771,8 @@ module "ingestion_lambda" {
   tags = {
     Name = "${var.project_name}-${var.environment}-ingestion-worker"
   }
+
+  depends_on = [module.ingestion_lambda_logs]
 }
 
 # --- Step Functions IAM Role & Policy (via modules/iam) ---
@@ -728,6 +849,7 @@ module "sfn_logs" {
 
   log_group_name    = "/aws/vendedlogs/states/${var.project_name}-${var.environment}-ingestion"
   retention_in_days = 90
+  kms_key_id        = module.compute_logs_kms.arn
   skip_destroy      = false
 
   tags = {
@@ -745,6 +867,7 @@ module "ingestion_sfn" {
   definition = templatefile("${path.module}/scripts/document_ingestion.asl.json", {
     IngestionLambdaArn = module.ingestion_lambda.arn
     IngestionDLQUrl    = "https://sqs.${data.aws_region.current.name}.amazonaws.com/${data.aws_caller_identity.current.account_id}/${module.ingestion_dlq.name}"
+    ArtifactBucket     = module.lambda_artifacts_bucket.bucket
   })
 
   log_group_arn          = module.sfn_logs.arn
@@ -818,39 +941,140 @@ module "s3_upload_eventbridge" {
   }
 }
 
-# 8. Query Serving Plane: API Gateway, Query Lambda, Bedrock Claude 3.5 Sonnet
-data "archive_file" "query_pkg" {
-  type        = "zip"
-  source_dir  = "${path.root}/../src"
-  output_path = "${path.module}/files/query_lambda.zip"
-}
+# 8. Database Schema Initializer (Aurora PostgreSQL pgvector + HNSW Index)
+module "db_init_logs" {
+  source = "./modules/cloudwatch/cloudwatch-log-group"
 
-module "lambda_artifacts_bucket" {
-  source = "./modules/s3"
-
-  bucket_name             = "${var.project_name}-${var.environment}-lambda-artifacts-${data.aws_caller_identity.current.account_id}"
-  force_destroy           = true
-  versioning_enabled      = "Enabled"
-  block_public_acls       = true
-  block_public_policy     = true
-  ignore_public_acls      = true
-  restrict_public_buckets = true
-
-  objects = [
-    {
-      source = data.archive_file.query_pkg.output_path
-      key    = "lambda/query_lambda.zip"
-    },
-    {
-      source = data.archive_file.ingestion_pkg.output_path
-      key    = "lambda/ingestion_lambda.zip"
-    }
-  ]
+  log_group_name    = "/aws/lambda/${var.project_name}-${var.environment}-db-init"
+  retention_in_days = 90
+  kms_key_id        = module.compute_logs_kms.arn
+  skip_destroy      = false
 
   tags = {
-    Name = "${var.project_name}-${var.environment}-lambda-artifacts"
+    Name = "${var.project_name}-${var.environment}-db-init-logs"
   }
 }
+
+module "db_init_lambda_iam" {
+  source = "./modules/iam"
+
+  role_name        = "${var.project_name}-${var.environment}-db-init-lambda-role"
+  role_description = "IAM role for Aurora pgvector schema initialization Lambda"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Action = "sts:AssumeRole"
+      Effect = "Allow"
+      Principal = {
+        Service = "lambda.amazonaws.com"
+      }
+    }]
+  })
+
+  policy_name        = "${var.project_name}-${var.environment}-db-init-policy"
+  policy_description = "Allow DB init Lambda VPC ENI access and Secrets Manager read for Aurora"
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "LambdaVPCAccess"
+        Effect = "Allow"
+        Action = [
+          "logs:CreateLogGroup",
+          "logs:CreateLogStream",
+          "logs:PutLogEvents",
+          "ec2:CreateNetworkInterface",
+          "ec2:DescribeNetworkInterfaces",
+          "ec2:DeleteNetworkInterface",
+          "ec2:AssignPrivateIpAddresses",
+          "ec2:UnassignPrivateIpAddresses"
+        ]
+        Resource = "*"
+      },
+      {
+        Sid    = "AuroraSecretsAccess"
+        Effect = "Allow"
+        Action = [
+          "secretsmanager:GetSecretValue",
+          "secretsmanager:DescribeSecret"
+        ]
+        Resource = [module.aurora_pgvector.secret_arn]
+      },
+      {
+        Sid    = "KMSDecryptAccess"
+        Effect = "Allow"
+        Action = [
+          "kms:Decrypt",
+          "kms:DescribeKey"
+        ]
+        Resource = [
+          module.storage_kms.arn,
+          module.compute_logs_kms.arn
+        ]
+      }
+    ]
+  })
+
+  tags = {
+    Name = "${var.project_name}-${var.environment}-db-init-lambda-role"
+  }
+}
+
+module "db_init_lambda" {
+  source = "./modules/lambda"
+
+  function_name           = "${var.project_name}-${var.environment}-db-init"
+  role_arn                = module.db_init_lambda_iam.arn
+  handler                 = "db_init.handler.lambda_handler"
+  runtime                 = "python3.12"
+  s3_bucket               = module.lambda_artifacts_bucket.objects[0].bucket
+  s3_key                  = module.lambda_artifacts_bucket.objects[0].key
+  s3_object_version       = module.lambda_artifacts_bucket.objects[0].version_id
+  source_code_hash        = data.archive_file.lambda_pkg.output_base64sha256
+  timeout                 = 60
+  memory_size             = 256
+  kms_key_arn             = module.compute_logs_kms.arn
+  code_signing_config_arn = null
+  layers                  = var.lambda_layer_arns
+  permissions             = []
+
+  vpc_config = {
+    subnet_ids         = toset(module.vpc.private_subnets)
+    security_group_ids = toset([module.lambda_sg.id])
+  }
+
+  env_variables = {
+    ENVIRONMENT             = var.environment
+    AURORA_SECRET_ARN       = module.aurora_pgvector.secret_arn
+    AURORA_CLUSTER_ENDPOINT = module.aurora_pgvector.cluster_endpoint
+    DATABASE_NAME           = module.aurora_pgvector.database_name
+  }
+
+  tags = {
+    Name = "${var.project_name}-${var.environment}-db-init"
+  }
+
+  depends_on = [module.db_init_logs]
+}
+
+resource "aws_lambda_invocation" "db_init" {
+  function_name = module.db_init_lambda.function_name
+  input         = jsonencode({})
+
+  triggers = {
+    schema_sha = filesha256("${path.root}/../src/db_init/schema.sql")
+  }
+
+  depends_on = [
+    module.aurora_pgvector,
+    aws_vpc_endpoint.interface,
+    module.db_init_logs
+  ]
+}
+
+# 9. Query Serving Plane: API Gateway, Query Lambda, Bedrock Claude 3.5 Sonnet
 
 # --- Query Lambda IAM Role & Policy (via modules/iam) ---
 module "query_lambda_iam" {
@@ -943,6 +1167,19 @@ module "query_lambda_iam" {
   }
 }
 
+module "query_lambda_logs" {
+  source = "./modules/cloudwatch/cloudwatch-log-group"
+
+  log_group_name    = "/aws/lambda/${var.project_name}-${var.environment}-query-service"
+  retention_in_days = 90
+  kms_key_id        = module.compute_logs_kms.arn
+  skip_destroy      = false
+
+  tags = {
+    Name = "${var.project_name}-${var.environment}-query-lambda-logs"
+  }
+}
+
 # --- Query Lambda Function (via modules/lambda, inside Private Subnets) ---
 module "query_lambda" {
   source = "./modules/lambda"
@@ -953,9 +1190,21 @@ module "query_lambda" {
   runtime                 = "python3.12"
   s3_bucket               = module.lambda_artifacts_bucket.objects[0].bucket
   s3_key                  = module.lambda_artifacts_bucket.objects[0].key
+  s3_object_version       = module.lambda_artifacts_bucket.objects[0].version_id
+  source_code_hash        = data.archive_file.lambda_pkg.output_base64sha256
+  timeout                 = 60
+  memory_size             = 1024
+  kms_key_arn             = module.compute_logs_kms.arn
   code_signing_config_arn = null
-  layers                  = []
-  permissions             = []
+  layers                  = var.lambda_layer_arns
+  permissions = [
+    {
+      statement_id = "AllowExecutionFromAPIGateway"
+      action       = "lambda:InvokeFunction"
+      principal    = "apigateway.amazonaws.com"
+      source_arn   = "${aws_apigatewayv2_api.rag_api.execution_arn}/*/*"
+    }
+  ]
 
   vpc_config = {
     subnet_ids         = toset(module.vpc.private_subnets)
@@ -980,6 +1229,8 @@ module "query_lambda" {
   tags = {
     Name = "${var.project_name}-${var.environment}-query-service"
   }
+
+  depends_on = [module.query_lambda_logs]
 }
 
 # --- HTTP API Gateway ---
@@ -989,7 +1240,7 @@ resource "aws_apigatewayv2_api" "rag_api" {
   description   = "Serverless API Gateway for Enterprise RAG Query Engine"
 
   cors_configuration {
-    allow_origins = ["*"]
+    allow_origins = var.cors_allowed_origins
     allow_methods = ["POST", "GET", "OPTIONS"]
     allow_headers = ["Content-Type", "Authorization", "X-Api-Key"]
     max_age       = 3600
@@ -1012,9 +1263,10 @@ resource "aws_apigatewayv2_integration" "lambda" {
 # Routes:
 # 1. POST /query - Vector search & Bedrock RAG synthesis with semantic cache
 resource "aws_apigatewayv2_route" "query" {
-  api_id    = aws_apigatewayv2_api.rag_api.id
-  route_key = "POST /query"
-  target    = "integrations/${aws_apigatewayv2_integration.lambda.id}"
+  api_id             = aws_apigatewayv2_api.rag_api.id
+  route_key          = "POST /query"
+  authorization_type = var.api_authorization_type
+  target             = "integrations/${aws_apigatewayv2_integration.lambda.id}"
 }
 
 # 2. GET /health - Service health check
@@ -1026,16 +1278,20 @@ resource "aws_apigatewayv2_route" "health" {
 
 # 3. GET /metrics - Cache stats and RAG latency metrics
 resource "aws_apigatewayv2_route" "metrics" {
-  api_id    = aws_apigatewayv2_api.rag_api.id
-  route_key = "GET /metrics"
-  target    = "integrations/${aws_apigatewayv2_integration.lambda.id}"
+  api_id             = aws_apigatewayv2_api.rag_api.id
+  route_key          = "GET /metrics"
+  authorization_type = var.api_authorization_type
+  target             = "integrations/${aws_apigatewayv2_integration.lambda.id}"
 }
 
-# CloudWatch Log Group for API Gateway Access Logs
-resource "aws_cloudwatch_log_group" "api_logs" {
-  name              = "/aws/apigateway/${var.project_name}-${var.environment}-api"
+# CloudWatch Log Group for API Gateway Access Logs (via modules/cloudwatch/cloudwatch-log-group)
+module "api_logs" {
+  source = "./modules/cloudwatch/cloudwatch-log-group"
+
+  log_group_name    = "/aws/apigateway/${var.project_name}-${var.environment}-api"
   retention_in_days = 90
   kms_key_id        = module.compute_logs_kms.arn
+  skip_destroy      = false
 
   tags = {
     Name = "${var.project_name}-${var.environment}-api-logs"
@@ -1049,7 +1305,7 @@ resource "aws_apigatewayv2_stage" "prod" {
   auto_deploy = true
 
   access_log_settings {
-    destination_arn = aws_cloudwatch_log_group.api_logs.arn
+    destination_arn = module.api_logs.arn
     format = jsonencode({
       requestId      = "$context.requestId"
       ip             = "$context.identity.sourceIp"
@@ -1073,13 +1329,21 @@ resource "aws_apigatewayv2_stage" "prod" {
   }
 }
 
-# Lambda Permission for API Gateway invocation
-resource "aws_lambda_permission" "apigw" {
-  statement_id  = "AllowExecutionFromAPIGateway"
-  action        = "lambda:InvokeFunction"
-  function_name = module.query_lambda.function_name
-  principal     = "apigateway.amazonaws.com"
-  source_arn    = "${aws_apigatewayv2_api.rag_api.execution_arn}/*/*"
+# --- SNS Alerting Topic for CloudWatch Alarms ---
+resource "aws_sns_topic" "alerts" {
+  name              = "${var.project_name}-${var.environment}-alerts"
+  kms_master_key_id = module.compute_logs_kms.arn
+
+  tags = {
+    Name = "${var.project_name}-${var.environment}-alerts"
+  }
+}
+
+resource "aws_sns_topic_subscription" "alerts_email" {
+  count     = var.alert_email != null ? 1 : 0
+  topic_arn = aws_sns_topic.alerts.arn
+  protocol  = "email"
+  endpoint  = var.alert_email
 }
 
 # --- CloudWatch Metric Alarm: DLQ Messages > 0 ---
@@ -1095,8 +1359,8 @@ module "ingestion_dlq_alarm" {
   statistic           = "Maximum"
   threshold           = 0
   alarm_description   = "Triggered when documents fail ingestion and land in the Ingestion Dead Letter Queue"
-  alarm_actions       = []
-  ok_actions          = []
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  ok_actions          = [aws_sns_topic.alerts.arn]
 
   dimensions = {
     QueueName = module.ingestion_dlq.name
@@ -1116,8 +1380,8 @@ module "query_errors_alarm" {
   statistic           = "Sum"
   threshold           = 5
   alarm_description   = "Triggered when Query Lambda encounters consecutive execution errors"
-  alarm_actions       = []
-  ok_actions          = []
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  ok_actions          = [aws_sns_topic.alerts.arn]
 
   dimensions = {
     FunctionName = module.query_lambda.function_name

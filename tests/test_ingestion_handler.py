@@ -58,6 +58,32 @@ class TestIngestionHandler(unittest.TestCase):
         with self.assertRaises(ValueError):
             lambda_handler({"action": "unknown_action"}, None)
 
+    @patch("src.ingestion.handler._get_s3")
+    @patch("src.ingestion.handler.document_extractor.extract_from_s3")
+    def test_extract_action_claim_check_s3(self, mock_extract, mock_get_s3):
+        mock_s3 = mock_get_s3.return_value
+        mock_meta = DocumentMetadata(
+            source_uri="s3://bucket/big.pdf",
+            content_type="application/pdf",
+            file_size_bytes=500000,
+            title="big.pdf",
+        )
+        mock_extract.return_value = ("doc-999", "Large document body", mock_meta)
+
+        event = {
+            "action": "extract",
+            "bucket": "bucket",
+            "key": "big.pdf",
+            "artifact_bucket": "artifacts-bucket",
+            "execution_id": "exec-1",
+        }
+        res = lambda_handler(event, None)
+
+        self.assertEqual(res["document_id"], "doc-999")
+        self.assertEqual(res["artifact_key"], "tmp/exec-1/01_extracted.json")
+        self.assertNotIn("raw_text", res)
+        mock_s3.put_object.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

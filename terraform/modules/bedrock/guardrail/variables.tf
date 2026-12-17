@@ -19,6 +19,12 @@ variable "blocked_outputs_messaging" {
   type        = string
 }
 
+variable "kms_key_arn" {
+  description = "Optional KMS CMK ARN for guardrail encryption"
+  type        = string
+  default     = null
+}
+
 variable "content_filters" {
   description = "List of content filters"
   type = list(object({

@@ -42,3 +42,15 @@ variable "engine_version" {
   default     = null
   description = "Optional Aurora PostgreSQL 16.x engine version override; defaults to latest supported 16.x in region"
 }
+
+variable "deletion_protection" {
+  type        = bool
+  default     = false
+  description = "Enable deletion protection on the Aurora cluster"
+}
+
+variable "skip_final_snapshot" {
+  type        = bool
+  default     = true
+  description = "Skip final snapshot on cluster destruction"
+}

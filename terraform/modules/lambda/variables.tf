@@ -6,6 +6,26 @@ variable "handler" {}
 variable "runtime" {}
 variable "s3_bucket" {}
 variable "s3_key" {}
+variable "s3_object_version" {
+  type    = string
+  default = null
+}
+variable "source_code_hash" {
+  type    = string
+  default = null
+}
+variable "timeout" {
+  type    = number
+  default = 3
+}
+variable "memory_size" {
+  type    = number
+  default = 128
+}
+variable "kms_key_arn" {
+  type    = string
+  default = null
+}
 variable "code_signing_config_arn" {}
 variable "layers" {
   type = list(string)
@@ -30,12 +50,12 @@ variable "vpc_config" {
     security_group_ids = set(string)
     subnet_ids         = set(string)
   })
-    default = null  # ADD THIS
+  default = null # ADD THIS
 
 }
 variable "dead_letter_config" {
   type = object({
     target_arn = string
   })
-  default = null 
+  default = null
 }

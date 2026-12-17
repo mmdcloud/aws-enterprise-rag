@@ -11,8 +11,12 @@ variable "dead_letter_target_arn" {
   type    = string
   default = null
 }
+variable "kms_master_key_id" {
+  type    = string
+  default = null
+}
 variable "policy" {}
 variable "tags" {
   type    = map(string)
-  default = {}  
+  default = {}
 }

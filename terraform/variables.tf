@@ -107,3 +107,39 @@ variable "embedding_dimension" {
   type        = number
   default     = 1024
 }
+
+variable "lambda_layer_arns" {
+  description = "Optional list of Lambda Layer ARNs providing Python dependencies (e.g., built from requirements.txt)"
+  type        = list(string)
+  default     = []
+}
+
+variable "api_authorization_type" {
+  description = "Authorization type for API Gateway routes /query and /metrics (AWS_IAM or NONE)"
+  type        = string
+  default     = "AWS_IAM"
+}
+
+variable "cors_allowed_origins" {
+  description = "Allowed CORS origins for the HTTP API Gateway"
+  type        = list(string)
+  default     = ["https://localhost"]
+}
+
+variable "alert_email" {
+  description = "Optional email address to subscribe to the CloudWatch Alarms SNS topic"
+  type        = string
+  default     = null
+}
+
+variable "aurora_deletion_protection" {
+  description = "Override Aurora deletion protection; defaults to true when environment is prod"
+  type        = bool
+  default     = null
+}
+
+variable "aurora_skip_final_snapshot" {
+  description = "Override Aurora skip_final_snapshot; defaults to false when environment is prod"
+  type        = bool
+  default     = null
+}

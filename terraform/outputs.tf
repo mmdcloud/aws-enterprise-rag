@@ -37,3 +37,8 @@ output "cloudwatch_dashboard_name" {
   description = "Name of the CloudWatch operational dashboard"
   value       = module.rag_dashboard.dashboard_name
 }
+
+output "alerts_sns_topic_arn" {
+  description = "SNS Topic ARN for CloudWatch Alarm notifications"
+  value       = aws_sns_topic.alerts.arn
+}

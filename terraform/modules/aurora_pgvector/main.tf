@@ -78,8 +78,9 @@ resource "aws_rds_cluster" "postgresql" {
   vpc_security_group_ids          = [var.aurora_security_group_id]
   storage_encrypted               = true
   kms_key_id                      = var.kms_key_arn
-  skip_final_snapshot             = true
-  deletion_protection             = false
+  skip_final_snapshot             = var.skip_final_snapshot
+  final_snapshot_identifier       = var.skip_final_snapshot ? null : "${var.project_name}-${var.environment}-aurora-final"
+  deletion_protection             = var.deletion_protection
   copy_tags_to_snapshot           = true
 
   serverlessv2_scaling_configuration {

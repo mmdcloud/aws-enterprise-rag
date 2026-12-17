@@ -50,8 +50,8 @@ variable "restrict_public_buckets" {
   default = false
 }
 variable "tags" {
-  type = map(string)
-  default = {}    
+  type    = map(string)
+  default = {}
 }
 # variable "lifecycle_policies" {
 #   type = list(object({
